@@ -16,6 +16,7 @@
 
 package org.springframework.web.reactive.result.view.script;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,6 +37,7 @@ import static org.mockito.BDDMockito.*;
 import org.springframework.beans.DirectFieldAccessor;
 import org.springframework.context.ApplicationContextException;
 import org.springframework.context.support.StaticApplicationContext;
+import org.springframework.core.io.ClassPathResource;
 
 /**
  * Unit tests for {@link ScriptTemplateView}.
@@ -181,6 +183,75 @@ public class ScriptTemplateViewTests {
 		this.expectedException.expect(IllegalArgumentException.class);
 		this.view.setApplicationContext(this.context);
 		this.expectedException.expectMessage(contains("sharedEngine"));
+	}
+
+	@Test
+	public void resourceLoaderPath() {
+		this.view.setEngine(mock(InvocableScriptEngine.class));
+		this.view.setApplicationContext(this.context);
+		DirectFieldAccessor viewAccessor = new DirectFieldAccessor(this.view);
+		String[] resourceLoaderPaths = (String[]) viewAccessor.getPropertyValue("resourceLoaderPaths");
+		assertArrayEquals(new String[] {"classpath:"}, resourceLoaderPaths);
+
+		this.view.setResourceLoaderPath("classpath:org/springframework/web/reactive/result/view/script/");
+		resourceLoaderPaths = (String[]) viewAccessor.getPropertyValue("resourceLoaderPaths");
+		assertArrayEquals(new String[] {"classpath:org/springframework/web/reactive/result/view/script/"}, resourceLoaderPaths);
+
+		this.view.setResourceLoaderPath("classpath:org/springframework/web/reactive/result/view/script");
+		resourceLoaderPaths = (String[]) viewAccessor.getPropertyValue("resourceLoaderPaths");
+		assertArrayEquals(new String[] {"classpath:org/springframework/web/reactive/result/view/script/"}, resourceLoaderPaths);
+	}
+
+	@Test  // gh-35933
+	public void getResourceIsRestrictedToResourceLoaderPath() throws Exception {
+		this.context.refresh();
+		this.view.setEngine(mock(InvocableScriptEngine.class));
+		this.configurer.setRenderFunction("render");
+		this.view.setResourceLoaderPath("classpath:org/springframework/web/reactive/result/view/script/");
+		this.view.setApplicationContext(this.context);
+
+		// A template that really is under the configured location still resolves.
+		assertNotNull(this.view.getResource("empty.txt"));
+
+		// "log4j2-test.xml" sits at the classpath root, i.e. outside the configured location.
+		for (String location : escapeLocations("log4j2-test.xml")) {
+			assertNull(location, this.view.getResource(location));
+		}
+	}
+
+	@Test
+	public void getResourceRejectsMetaInfPaths() throws Exception {
+		this.context.refresh();
+		this.view.setEngine(mock(InvocableScriptEngine.class));
+		this.configurer.setRenderFunction("render");
+		this.view.setApplicationContext(this.context);
+
+		// With the default "classpath:" location, regular templates still resolve...
+		assertNotNull(this.view.getResource("org/springframework/web/reactive/result/view/script/empty.txt"));
+
+		// ...but protected "META-INF" content does not, also when encoded.
+		String target = "META-INF/services/javax.script.ScriptEngineFactory";
+		assertNull(this.view.getResource(target));
+		assertNull(this.view.getResource("/" + target));
+		assertNull(this.view.getResource("%4DETA-INF/services/javax.script.ScriptEngineFactory"));
+	}
+
+	/**
+	 * Directory traversal vectors trying to reach {@code target}, which is expected
+	 * to live outside the configured {@code resourceLoaderPath}.
+	 */
+	private static List<String> escapeLocations(String target) throws IOException {
+		List<String> locations = new ArrayList<>();
+		locations.add("/" + target);
+		locations.add(target);
+		locations.add("../" + target);
+		locations.add("../../../../../../" + target);
+		locations.add("..\\..\\..\\..\\..\\..\\" + target);
+		locations.add("..%2f..%2f..%2f..%2f..%2f..%2f" + target);
+		locations.add("%252e%252e%252f%252e%252e%252f%252e%252e%252f%252e%252e%252f" + target);
+		locations.add("classpath:/" + target);
+		locations.add(new ClassPathResource(target).getURL().toString());
+		return locations;
 	}
 
 	private interface InvocableScriptEngine extends ScriptEngine, Invocable {
